@@ -12,7 +12,7 @@ from rich.markup import escape
 from rich.prompt import Confirm
 from rich.text import Text
 
-from config.settings import Settings, TransformConfig, save_settings
+from config.settings import Settings, TransformConfig, get_data_dir, save_settings
 from core.history import HistoryEntry, HistoryStore
 from core.payload import PayloadTrace
 from core.request import (
@@ -53,6 +53,7 @@ from .display import (
     show_warning,
 )
 from .editor import RequestWizard
+from .line_history import PayloadPromptHistory
 
 _PARAM_TOKEN_RE = re.compile(r"^[^=\s]+=.*$", re.S)
 _RESPONSE_REF_RE = re.compile(r"^[Rr](\d+)$")
@@ -81,6 +82,7 @@ class ReplSession:
         self.approved_hosts: set[str] = set()
         self.quit_requested = False
         self._initial_trace_shown = False
+        self.prompt_history = PayloadPromptHistory(get_data_dir() / "repl_history")
 
     # ------------------------------------------------------------------ loop
     def run(self) -> None:
@@ -103,29 +105,34 @@ class ReplSession:
                 )
             )
 
-        while not self.quit_requested:
-            try:
-                line = console.input("\n[bold cyan]payload ❯ [/bold cyan]")
-            except (EOFError, KeyboardInterrupt):
-                console.print()
-                break
-            if not line.strip():
-                continue
-            stripped = line.lstrip()
-            try:
-                if stripped.startswith(":"):
-                    command = stripped[1:].strip()
-                    if not command:
-                        show_help()
+        self.prompt_history.enable()
+        try:
+            while not self.quit_requested:
+                try:
+                    line = console.input("\n[bold cyan]payload ❯ [/bold cyan]")
+                except (EOFError, KeyboardInterrupt):
+                    console.print()
+                    break
+                if not line.strip():
+                    continue
+                self.prompt_history.add(line)
+                stripped = line.lstrip()
+                try:
+                    if stripped.startswith(":"):
+                        command = stripped[1:].strip()
+                        if not command:
+                            show_help()
+                        else:
+                            self._handle_command(command)
                     else:
-                        self._handle_command(command)
-                else:
-                    self._handle_payload(line)
-            except (EOFError, KeyboardInterrupt):
-                console.print()
-                show_warning("操作已取消")
-            except Exception as exc:  # noqa: BLE001 - keep the REPL alive
-                show_error(str(exc))
+                        self._handle_payload(line)
+                except (EOFError, KeyboardInterrupt):
+                    console.print()
+                    show_warning("操作已取消")
+                except Exception as exc:  # noqa: BLE001 - keep the REPL alive
+                    show_error(str(exc))
+        finally:
+            self.prompt_history.close()
 
         console.print(Text("已退出 ManualSQLi。", style="dim"))
 

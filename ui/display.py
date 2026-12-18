@@ -532,7 +532,8 @@ def show_help() -> None:
     console.print(table)
     console.print(
         Text(
-            "提示: 发送前询问默认是 No；每次新主机的首次发送还必须确认已获得测试授权。",
+            "提示: 发送前询问默认是 No；每次新主机的首次发送还必须确认已获得测试授权。\n"
+            "提示: payload ❯ 支持 ↑/↓ 切换输入历史，←/→ 移动编辑光标。",
             style="dim",
         )
     )
