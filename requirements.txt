@@ -1,0 +1,5 @@
+httpx>=0.28
+rich>=13.7
+typer>=0.15
+pydantic>=2.7
+pytest>=8
