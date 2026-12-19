@@ -1,92 +1,159 @@
-"""Readline-backed line editing and persistent input history for the REPL."""
+"""prompt_toolkit-backed line editing and persistent input history."""
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-try:  # GNU readline is available in the standard library on the target platform.
-    import readline as _readline
-except ImportError:  # pragma: no cover - depends on the Python build/platform
-    _readline: Any = None
+from .console import console
+
+try:
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.formatted_text import FormattedText
+    from prompt_toolkit.history import FileHistory, InMemoryHistory
+except ImportError:  # pragma: no cover - prompt_toolkit is a declared dependency
+    PromptSession = None  # type: ignore[assignment]
+    FormattedText = None  # type: ignore[assignment]
+    FileHistory = None  # type: ignore[assignment]
+    InMemoryHistory = None  # type: ignore[assignment]
+
+FALLBACK_PROMPT = "\n[bold cyan]payload ❯ [/bold cyan]"
+_MAX_MIGRATED_ENTRIES = 1_000
 
 
-class PayloadPromptHistory:
-    """Enable cursor editing and Up/Down input history at the payload prompt.
+def _terminal_is_interactive() -> bool:
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except (AttributeError, ValueError):
+        return False
 
-    Only interactive terminals enable readline. The automatic readline history
-    hook is disabled so wizard answers and confirmation choices do not pollute
-    the history; the REPL adds each submitted ``payload ❯`` line explicitly.
-    History is persisted with mode 0600 because payloads may be sensitive.
+
+def prepare_history_file(path: Path) -> None:
+    """Create an empty history file with mode 0600 when needed."""
+
+    if path.exists() and not path.is_file():
+        raise OSError(f"输入历史路径不是普通文件: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        descriptor = os.open(
+            os.fspath(path), os.O_WRONLY | os.O_CREAT, 0o600
+        )
+        os.close(descriptor)
+    os.chmod(path, 0o600)
+
+
+def migrate_legacy_history(path: Path) -> bool:
+    """Convert a previous readline-format history file to FileHistory format.
+
+    The previous implementation wrote one submitted line per row. The new
+    prompt_toolkit FileHistory format uses metadata/``+``-prefixed rows. Files
+    already in the new format start with a blank line followed by a timestamp
+    comment. Returns True when a migration was performed.
     """
 
-    def __init__(self, path: Path, *, max_entries: int = 1_000) -> None:
-        self.path = path
-        self.max_entries = max_entries
-        self._readline: Any | None = None
-        self._enabled = False
+    if not path.is_file():
+        return False
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise
+    if not data:
+        return False
+    # PromptSession/FileHistory writes "\n# <timestamp>\n+<entry>\n".
+    if data.startswith(b"\n# "):
+        return False
+    text = data.decode("utf-8", errors="replace")
+    entries = [line for line in text.splitlines() if line]
+    entries = entries[-_MAX_MIGRATED_ENTRIES:]
+    if not entries:
+        return False
+
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    content = "".join(
+        f"\n# {timestamp}\n+{entry}\n" for entry in entries
+    ).encode("utf-8")
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=os.fspath(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+        os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+    os.chmod(path, 0o600)
+    return True
+
+
+class PayloadPrompt:
+    """Line editor for the ``payload ❯`` prompt.
+
+    On an interactive terminal, prompt_toolkit handles cursor movement, long
+    line wrapping, Unicode, deletion and history. History is persisted to
+    ``history_path`` (mode 0600) and only the payload-prompt lines are added.
+    Wizard answers and confirmation prompts use Rich and never enter it.
+
+    A non-TTY invocation, or an environment where prompt_toolkit is not
+    installed, falls back to the previous Rich console input.
+    """
+
+    def __init__(self, history_path: Path) -> None:
+        self.history_path = history_path
+        self._session: Any | None = None
+        self.persistent_history = False
+        if PromptSession is None or not _terminal_is_interactive():
+            return
+
+        history: Any
+        try:
+            prepare_history_file(history_path)
+            migrate_legacy_history(history_path)
+            history = FileHistory(str(history_path))
+            self.persistent_history = True
+        except OSError:
+            # Editing still works in this session; only persistence is lost.
+            history = InMemoryHistory() if InMemoryHistory is not None else None
+
+        try:
+            self._session = PromptSession(
+                history=history,
+                placeholder=FormattedText(
+                    [
+                        (
+                            "ansibrightblack",
+                            "输入 SQL Payload；↑↓ 历史，:help 命令",
+                        )
+                    ]
+                ),
+                complete_while_typing=False,
+                enable_history_search=False,
+                search_ignore_case=True,
+                mouse_support=False,
+                reserve_space_for_menu=0,
+            )
+        except Exception:  # noqa: BLE001 - fall back to plain line input
+            self._session = None
+            self.persistent_history = False
 
     @property
-    def enabled(self) -> bool:
-        return self._enabled
+    def interactive(self) -> bool:
+        return self._session is not None
 
-    def enable(self) -> bool:
-        if self._enabled:
-            return True
-        if _readline is None:
-            return False
-        try:
-            if not sys.stdin.isatty():
-                return False
-        except (AttributeError, ValueError):
-            return False
-        try:
-            readline = _readline
-            readline.set_history_length(self.max_entries)
-            set_auto_history = getattr(readline, "set_auto_history", None)
-            if callable(set_auto_history):
-                set_auto_history(False)
-            if self.path.is_file():
-                try:
-                    readline.read_history_file(str(self.path))
-                except (OSError, ValueError, UnicodeError):
-                    # A corrupt/unreadable history file must not prevent startup.
-                    pass
-            self._readline = readline
-            self._enabled = True
-            return True
-        except Exception:  # noqa: BLE001 - line editing is optional
-            self._readline = None
-            self._enabled = False
-            return False
+    def read(self) -> str:
+        """Read one input line; raises EOFError/KeyboardInterrupt as usual."""
 
-    def add(self, line: str) -> None:
-        if not self._enabled or self._readline is None or not line:
-            return
-        readline = self._readline
-        try:
-            if readline.get_current_history_length():
-                last = readline.get_history_item(readline.get_current_history_length())
-                if last == line:
-                    return
-            readline.add_history(line)
-        except Exception:  # noqa: BLE001 - history must not break input handling
-            return
-
-    def close(self) -> None:
-        readline = self._readline
-        self._enabled = False
-        self._readline = None
-        if readline is None:
-            return
-        try:
-            if readline.get_current_history_length():
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                readline.write_history_file(str(self.path))
-                try:
-                    self.path.chmod(0o600)
-                except OSError:
-                    pass
-        except (OSError, ValueError, UnicodeError):
-            pass
+        if self._session is None:
+            return console.input(FALLBACK_PROMPT)
+        console.print()
+        return self._session.prompt(
+            FormattedText([("bold ansicyan", "payload ❯ ")])
+        )

@@ -533,7 +533,8 @@ def show_help() -> None:
     console.print(
         Text(
             "提示: 发送前询问默认是 No；每次新主机的首次发送还必须确认已获得测试授权。\n"
-            "提示: payload ❯ 支持 ↑/↓ 切换输入历史，←/→ 移动编辑光标。",
+            "提示: payload ❯ 支持 ↑/↓ 历史、←/→ 光标、Home/End 行首尾；"
+            "Ctrl+C 取消当前输入，空输入 Ctrl+D 或 :quit 退出。",
             style="dim",
         )
     )

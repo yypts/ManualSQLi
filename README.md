@@ -19,7 +19,7 @@ ManualSQLi 是一个轻量级、交互式的手动 SQL 注入请求测试工具�
 - SQLite 历史记录，包含原始/最终 Payload、转换步骤、请求、响应、状态码、耗时和时间戳。
 - Cookie、Set-Cookie、Authorization 等敏感请求/响应头默认脱敏。
 - 自定义 Python 转换插件，支持文件发现、参数默认值与重新加载。
-- `payload ❯` 提示符支持方向键编辑光标和跨会话输入历史（readline）。
+- `payload ❯` 提示符由 `prompt_toolkit` 提供行编辑：方向键移动光标/切换历史，长行与中文正确换行，跨会话输入历史。
 
 ## 安装
 
@@ -41,7 +41,7 @@ python main.py --help
 ~/.manualsqi/
 ├── settings.json
 ├── history.db
-├── repl_history         # payload/命令输入历史（会话退出时写入）
+├── repl_history         # payload/命令输入历史（prompt_toolkit FileHistory）
 └── transforms/          # 自定义转换规则
 ```
 
@@ -67,13 +67,16 @@ python main.py
 
 直接输入文本会被当作 Payload；以 `:` 开头的输入是命令。按 `:help` 查看完整命令列表，下面是常用命令。
 
-在 `payload ❯` 提示符下，输入行由 Python 的 `readline` 提供行编辑：
+在 `payload ❯` 提示符下，输入行由 `prompt_toolkit` 提供行编辑：
 
 - `↑` / `↓`：在本次会话和此前会话提交过的输入之间切换。
-- `←` / `→`：移动编辑光标；Home/End、Ctrl+A/Ctrl+E、Backspace/Delete 等 GNU readline 默认快捷键同样可用。
-- 提交过的 Payload 和 `:` 命令保存在 `~/.manualsqi/repl_history`（`MANUALSQLI_HOME` 会改变位置），会话退出时写入，文件权限为 `0600`。向导回答和发送确认不会写入这份输入历史；删除该文件即可清空输入历史。
+- `←` / `→`：移动编辑光标；Home/End、Ctrl+A/Ctrl+E、Backspace/Delete 等常用编辑键可用。Backspace/Delete 每次只删除一个字符。
+- 长 Payload 会自动换行，光标按终端实际显示列移动，不会穿过提示符或误删整行；中文等宽字符也能正确处理。
+- `Ctrl+C`：取消当前正在编辑的输入，不退出会话；`Ctrl+D`（空输入时）或 `:quit` 退出。
+- 提交过的 Payload 和 `:` 命令由 `prompt_toolkit` 的 `FileHistory` 保存到 `~/.manualsqi/repl_history`（`MANUALSQLI_HOME` 会改变位置），文件权限为 `0600`。向导回答、发送确认和授权确认不会写入这份输入历史；删除该文件即可清空输入历史。
+- 旧版 readline 格式的 `repl_history` 会在启动时自动迁移，保留此前最近 1000 条输入。
 - 该文件是本地明文记录；如果输入过敏感内容，请在退出会话后删除它。
-- 当标准输入不是终端，或 Python 环境缺少 `readline` 模块时，自动退回普通行输入（没有方向键历史）。
+- 当标准输入不是终端，或 Python 环境缺少 `prompt_toolkit` 时，自动退回 Rich 普通输入（没有方向键行编辑）。
 
 输入历史独立于请求/响应历史（`history.db`），仅用于提示符行编辑。
 
@@ -462,7 +465,7 @@ ManualSQLi/
 │   ├── console.py
 │   ├── editor.py            # 请求模板向导
 │   ├── display.py           # Rich 展示
-│   ├── line_history.py      # readline 行编辑与输入历史
+│   ├── line_history.py      # prompt_toolkit 行编辑与输入历史
 │   └── repl.py              # Repeater 交互会话
 ├── models/
 │   ├── request.py           # RequestTemplate / InjectionPoint 等
@@ -483,7 +486,7 @@ ManualSQLi/
 .venv/bin/python -m pytest
 ```
 
-测试覆盖转换规则组合与顺序、原始 Payload 保留、编码器、各请求体的构造与注入、Raw HTTP、请求预览、httpx MockTransport 发送、响应格式化/搜索/diff、历史脱敏与重新加载、配置读写、输入历史管理，以及规则管理的 CLI 流程。
+测试覆盖转换规则组合与顺序、原始 Payload 保留、编码器、各请求体的构造与注入、Raw HTTP、请求预览、httpx MockTransport 发送、响应格式化/搜索/diff、历史脱敏与重新加载、配置读写、输入历史管理（包括旧 readline 历史迁移），以及规则管理的 CLI 流程。
 
 ## 限制
 
